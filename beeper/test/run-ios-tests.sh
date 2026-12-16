@@ -25,8 +25,14 @@ done
 UDID=${1:-}
 CREATED=""
 if [[ -z "${UDID}" ]]; then
-  RUNTIME=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; r=[x for x in json.load(sys.stdin)["runtimes"] if x["platform"]=="iOS" and x["isAvailable"]]; print(sorted(r, key=lambda x: [int(p) for p in x["version"].split(".")])[-1]["identifier"])')
-  DEVICE=$(xcrun simctl list devicetypes -j | python3 -c 'import json,sys; print([d["identifier"] for d in json.load(sys.stdin)["devicetypes"] if d["name"].startswith("iPhone")][-1])')
+  # The newest available iOS runtime and an iPhone that runtime supports.
+  read -r RUNTIME DEVICE < <(xcrun simctl list runtimes -j | python3 -c '
+import json, sys
+runtimes = [r for r in json.load(sys.stdin)["runtimes"] if r["platform"] == "iOS" and r["isAvailable"]]
+runtime = max(runtimes, key=lambda r: [int(p) for p in r["version"].split(".")])
+iphones = [d["identifier"] for d in runtime["supportedDeviceTypes"] if d.get("productFamily") == "iPhone"]
+print(runtime["identifier"], iphones[-1])
+')
   UDID=$(xcrun simctl create ffmpeg-kit-tests "${DEVICE}" "${RUNTIME}")
   CREATED=1
   trap 'xcrun simctl shutdown "${UDID}" > /dev/null 2>&1; xcrun simctl delete "${UDID}" > /dev/null 2>&1; rm -rf "${WORK}"' EXIT
