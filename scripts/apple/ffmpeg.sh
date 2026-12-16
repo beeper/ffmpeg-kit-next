@@ -640,6 +640,9 @@ fi
 ${SED_INLINE} 's/static atomic_int av_log_level/__thread atomic_int av_log_level/g' "${BASEDIR}"/src/${LIB_NAME}/libavutil/log.c 1>>"${BASEDIR}"/build.log 2>&1 || return 1
 verify_ffmpeg_transformation "${BASEDIR}"/src/${LIB_NAME}/libavutil/log.c "__thread atomic_int av_log_level" "thread-local av_log_level" "static atomic_int av_log_level" || return 1
 
+# 5. Beeper: build only the components the Beeper iOS app uses
+source "${BASEDIR}"/scripts/apple/beeper-components.sh || return 1
+
 ###################################################################
 
 ./configure \
@@ -700,7 +703,8 @@ verify_ffmpeg_transformation "${BASEDIR}"/src/${LIB_NAME}/libavutil/log.c "__thr
   --disable-nvenc \
   --disable-vaapi \
   --disable-vdpau \
-  ${CONFIGURE_POSTFIX} 1>>"${BASEDIR}"/build.log 2>&1
+  ${CONFIGURE_POSTFIX} \
+  ${BEEPER_CONFIGURE_FLAGS} 1>>"${BASEDIR}"/build.log 2>&1
 
 if [[ $? -ne 0 ]]; then
   exit 1
