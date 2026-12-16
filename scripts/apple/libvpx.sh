@@ -17,7 +17,8 @@ arm64)
   TARGET="arm64-darwin-gcc"
 
   # --enable-neon-asm option disabled because it is ARMv7-style 32-bit only
-  ASM_OPTIONS="--enable-runtime-cpu-detect --enable-neon"
+  # Beeper: Apple CPUs have no SVE or SVE2, so that code would never run
+  ASM_OPTIONS="--enable-runtime-cpu-detect --enable-neon --disable-sve --disable-sve2"
   ;;
 arm64e)
   TARGET="arm64-darwin-gcc"
@@ -30,7 +31,8 @@ arm64*)
   TARGET="arm64-darwin-gcc"
 
   # --enable-neon-asm option disabled because it is ARMv7-style 32-bit only
-  ASM_OPTIONS="--enable-runtime-cpu-detect --enable-neon"
+  # Beeper: Apple CPUs have no SVE or SVE2, so that code would never run
+  ASM_OPTIONS="--enable-runtime-cpu-detect --enable-neon --disable-sve --disable-sve2"
   ;;
 i386)
   TARGET="x86-iphonesimulator-gcc"
