@@ -246,19 +246,33 @@ void ffprobe_set_media_information_buffer(AVBPrint *buffer);
 
 typedef NS_ENUM(NSUInteger, CallbackType) { LogType, StatisticsType };
 
+/**
+ * Deletes the oldest sessions until the history fits sessionHistorySize. Must be called with
+ * sessionHistoryLock held.
+ *
+ * Running sessions and sessions with undelivered logs or statistics are kept, since the log and
+ * statistics callbacks find their session through the history and drop messages for an evicted
+ * one (an evicted FFprobe session completes with empty output). The history can therefore exceed
+ * sessionHistorySize by the number of sessions running at the same time.
+ */
 NSArray *deleteExpiredSessionsLocked(NSMutableArray *retiredSessions) {
     NSMutableArray *deletedSessionIds = [[NSMutableArray alloc] init];
 
-    while ([sessionHistoryList count] > sessionHistorySize) {
-        id<Session> first = [sessionHistoryList firstObject];
-        if (first != nil) {
-            long sessionId = [first getSessionId];
-            // Hold the session until the caller has unlocked the history.
-            [retiredSessions addObject:first];
-            [sessionHistoryList removeObjectAtIndex:0];
-            [sessionHistoryMap removeObjectForKey:[NSNumber numberWithLong:sessionId]];
-            [deletedSessionIds addObject:[NSNumber numberWithLong:sessionId]];
+    NSInteger excess = (NSInteger)[sessionHistoryList count] - sessionHistorySize;
+    NSUInteger index = 0;
+    while (excess > 0 && index < [sessionHistoryList count]) {
+        id<Session> session = [sessionHistoryList objectAtIndex:index];
+        if ([session getState] == SessionStateRunning || [session thereAreAsynchronousMessagesInTransmit]) {
+            index++;
+            continue;
         }
+        long sessionId = [session getSessionId];
+        // Hold the session until the caller has unlocked the history.
+        [retiredSessions addObject:session];
+        [sessionHistoryList removeObjectAtIndex:index];
+        [sessionHistoryMap removeObjectForKey:[NSNumber numberWithLong:sessionId]];
+        [deletedSessionIds addObject:[NSNumber numberWithLong:sessionId]];
+        excess--;
     }
 
     return deletedSessionIds;
