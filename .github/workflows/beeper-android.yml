@@ -65,6 +65,10 @@ jobs:
             *) echo "::error::Checking the package registry returned HTTP $status"; exit 1 ;;
           esac
 
+      # Upstream changes that would silently undo the library pins or bypass the workers
+      - name: check the sources
+        run: beeper/android/check.sh sources
+
       - name: set up jdk 17
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -99,6 +103,9 @@ jobs:
             build.log
             src/ffmpeg/ffbuild/config.log
           if-no-files-found: ignore
+
+      - name: check the component allowlist
+        run: beeper/android/check.sh build
 
       - name: check 16 KB page alignment
         run: |

@@ -132,11 +132,17 @@ git checkout -b merge-upstream origin/beeper/main
 git merge upstream/development
 ```
 
-After merging, check that:
+The `beeper android` workflow catches upstream changes that would otherwise undo these changes without an error.
+`beeper/android/check.sh` runs locally too:
 
-- `run*Session` in `FFmpegKitConfig.kt` are still the only places that call `nativeFFmpegExecute`,
-  `nativeFFprobeExecute` and `nativeFFprobeGetMediaInformation`, and that the hook lines are still at their top.
-- `tools/protocols/beeper/libavformat_file_hooks.patch` still applies to the new FFmpeg's `libavformat/file.c`.
-  The build fails at `beeper-ffmpeg.sh` if it doesn't.
+- `check.sh sources` fails if `scripts/source.sh` reached a version pinned in `build-android.sh` (drop the pin),
+  or if a native execute is called anywhere but at the end of a `run*Session` that starts with the
+  `FFmpegKitWorkers.run()` hook.
+- `check.sh build` fails if the build didn't apply the component allowlist, e.g. because upstream renamed
+  `CONFIGURE_POSTFIX`.
+- `FFmpegKitWorkersTest` fails if the reflected native callbacks changed, and the build fails at `beeper-ffmpeg.sh`
+  if `tools/protocols/beeper/libavformat_file_hooks.patch` no longer applies.
+
+After merging, also check:
 - `./gradlew ffmpeg-kit-next-android-lib:testReleaseUnitTest` passes in `android/`, then build, try the AAR in the
   app and release.
