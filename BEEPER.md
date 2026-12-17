@@ -6,7 +6,6 @@ This fork builds the FFmpeg xcframeworks of the Beeper iOS app (beeper/beeper, `
 - `main` is the Beeper branch: upstream FFmpegKitNext `development` plus the changes below and macOS CI jobs on
   Blacksmith runners. Pull requests and releases target it.
 - `development` is an unmodified copy of upstream's `development`, which we merge from (see "Merging upstream").
-- `beeper/main` is a leftover from before `main` took over; it stays only while open pull requests still target it.
 
 Only the iOS build is maintained here; the other platforms are upstream code. The `web build scripts` and `windows build
 scripts` workflows are disabled in the repository settings (`gh workflow disable`) because upstream hasn't migrated its
