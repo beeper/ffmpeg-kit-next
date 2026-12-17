@@ -603,13 +603,17 @@ static void avutil_log_format_line(void *avcl, int level, const char *fmt, va_li
     av_bprint_init(part + 3, 0, 65536);
 
     if (*print_prefix && avc) {
+        // FFmpeg permits classes without a custom item_name callback.
         if (avc->parent_log_context_offset) {
             AVClass **parent = *(AVClass ***)(((uint8_t *)avcl) + avc->parent_log_context_offset);
             if (parent && *parent) {
-                av_bprintf(part + 0, "[%s @ %p] ", (*parent)->item_name(parent), parent);
+                av_bprintf(part + 0, "[%s @ %p] ",
+                           (*parent)->item_name ? (*parent)->item_name(parent) : av_default_item_name(parent),
+                           parent);
             }
         }
-        av_bprintf(part + 1, "[%s @ %p] ", avc->item_name(avcl), avcl);
+        av_bprintf(part + 1, "[%s @ %p] ",
+                   avc->item_name ? avc->item_name(avcl) : av_default_item_name(avcl), avcl);
     }
 
     if (*print_prefix && (level > AV_LOG_QUIET) && (flags & AV_LOG_PRINT_LEVEL))
@@ -625,7 +629,8 @@ static void avutil_log_format_line(void *avcl, int level, const char *fmt, va_li
 
 static void avutil_log_sanitize(char *line) {
     while (*line) {
-        if (*line < 0x08 || (*line > 0x0D && *line < 0x20))
+        const unsigned char c = static_cast<unsigned char>(*line);
+        if (c < 0x08 || (c > 0x0D && c < 0x20))
             *line = '?';
         line++;
     }
@@ -1782,7 +1787,7 @@ void *ffmpegKitInitialize() {
         const std::string packageName = ffmpegkit::Packages::getPackageName();
         const std::string packageNamePart = packageName.empty() ? "" : packageName + "-";
 
-        std::cout << "Loaded ffmpeg-kit-next-" << packageNamePart << ffmpegkit::ArchDetect::getArch() << "-" << ffmpegkit::FFmpegKitConfig::getVersion() << "-" << ffmpegkit::FFmpegKitConfig::getBuildDate() << "." << std::endl;
+        std::cout << "Loaded ffmpeg-kit-next-" << packageNamePart << "linux-" << ffmpegkit::ArchDetect::getArch() << "-" << ffmpegkit::FFmpegKitConfig::getVersion() << "-" << ffmpegkit::FFmpegKitConfig::getBuildDate() << "." << std::endl;
     });
 
     return NULL;

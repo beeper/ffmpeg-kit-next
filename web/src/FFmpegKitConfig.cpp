@@ -83,7 +83,14 @@ static std::recursive_mutex sessionDeleteListenerMutex;
 
 /** Session control variables */
 #define SESSION_MAP_SIZE 1000
-static std::atomic<short> sessionMap[SESSION_MAP_SIZE];
+
+/**
+ * Each slot holds the full id of the session registered in it together with
+ * its state (sessionMapEntry), or 0 when it is free. Carrying the id means a
+ * request for one session id never changes or reports another session that
+ * shares the slot.
+ */
+static std::atomic<int64_t> sessionMap[SESSION_MAP_SIZE];
 static std::atomic<int> sessionInTransitMessageCountMap[SESSION_MAP_SIZE];
 
 /** Holds callback defined to redirect logs */
@@ -598,13 +605,17 @@ static void avutil_log_format_line(void *avcl, int level, const char *fmt, va_li
     av_bprint_init(part + 3, 0, 65536);
 
     if (*print_prefix && avc) {
+        // FFmpeg permits classes without a custom item_name callback.
         if (avc->parent_log_context_offset) {
             AVClass **parent = *(AVClass ***)(((uint8_t *)avcl) + avc->parent_log_context_offset);
             if (parent && *parent) {
-                av_bprintf(part + 0, "[%s @ %p] ", (*parent)->item_name(parent), parent);
+                av_bprintf(part + 0, "[%s @ %p] ",
+                           (*parent)->item_name ? (*parent)->item_name(parent) : av_default_item_name(parent),
+                           parent);
             }
         }
-        av_bprintf(part + 1, "[%s @ %p] ", avc->item_name(avcl), avcl);
+        av_bprintf(part + 1, "[%s @ %p] ",
+                   avc->item_name ? avc->item_name(avcl) : av_default_item_name(avcl), avcl);
     }
 
     if (*print_prefix && (level > AV_LOG_QUIET) && (flags & AV_LOG_PRINT_LEVEL))
@@ -620,7 +631,8 @@ static void avutil_log_format_line(void *avcl, int level, const char *fmt, va_li
 
 static void avutil_log_sanitize(char *line) {
     while (*line) {
-        if (*line < 0x08 || (*line > 0x0D && *line < 0x20))
+        const unsigned char c = static_cast<unsigned char>(*line);
+        if (c < 0x08 || (c > 0x0D && c < 0x20))
             *line = '?';
         line++;
     }
@@ -678,22 +690,50 @@ static std::unique_ptr<CallbackData> callbackDataRemove() {
 
 static void ffkit_stream_wake_sessions();
 
+/** Session map states, kept in the low bits of an entry. */
+static const int64_t SessionMapRunning = 1;
+static const int64_t SessionMapCancelRequested = 2;
+static const int64_t SessionMapStateMask = 3;
+
+/** The session map entry of a session id in the given state. */
+static int64_t sessionMapEntry(long sessionId, int64_t state) { return (static_cast<int64_t>(sessionId) << 2) | state; }
+
+/** The session map slot of a session id; null for ids that are never registered. */
+static std::atomic<int64_t> *sessionMapSlot(long sessionId) {
+    if (sessionId <= 0) {
+        return nullptr;
+    }
+    return &sessionMap[sessionId % SESSION_MAP_SIZE];
+}
+
 /**
- * Registers a session id to the session map.
+ * Registers a session id to the session map, replacing whatever its slot held.
+ * Sessions are registered when they are submitted, not when their execution
+ * thread starts, so a cancel or cancel-all sent in between is kept.
  *
  * @param sessionId session id
  */
 static void registerSessionId(long sessionId) {
-    std::atomic_store(&sessionMap[sessionId % SESSION_MAP_SIZE], (short)1);
+    std::atomic<int64_t> *slot = sessionMapSlot(sessionId);
+    if (slot != nullptr) {
+        std::atomic_store(slot, sessionMapEntry(sessionId, SessionMapRunning));
+    }
 }
 
 /**
- * Removes a session id from the session map.
+ * Removes a session id from the session map. A slot that another session has
+ * claimed since is left untouched.
  *
  * @param sessionId session id
  */
 static void removeSession(long sessionId) {
-    std::atomic_store(&sessionMap[sessionId % SESSION_MAP_SIZE], (short)0);
+    std::atomic<int64_t> *slot = sessionMapSlot(sessionId);
+    if (slot == nullptr) {
+        return;
+    }
+    int64_t entry = std::atomic_load(slot);
+    while ((entry & ~SessionMapStateMask) == sessionMapEntry(sessionId, 0) && !std::atomic_compare_exchange_weak(slot, &entry, (int64_t)0)) {
+    }
 }
 
 #ifdef __cplusplus
@@ -701,25 +741,34 @@ extern "C" {
 #endif
 
 /**
- * Adds a cancel session request to the session map.
+ * Adds a cancel session request to the session map. Only a registered session
+ * with this exact id is cancelled; a cancel for a completed or unknown session
+ * id has no effect, on this or on any later session.
  *
  * @param sessionId session id
  */
 void cancelSession(long sessionId) {
-    std::atomic_store(&sessionMap[sessionId % SESSION_MAP_SIZE], (short)2);
+    std::atomic<int64_t> *slot = sessionMapSlot(sessionId);
+    if (slot != nullptr) {
+        int64_t running = sessionMapEntry(sessionId, SessionMapRunning);
+        std::atomic_compare_exchange_strong(slot, &running, sessionMapEntry(sessionId, SessionMapCancelRequested));
+    }
     ffkit_stream_wake_sessions();
 }
 
 /**
- * Adds a cancel session request for every running session to the session map.
- * Only sessions currently marked running (1) are switched to cancel (2); slots
- * that are idle (0) or already cancelling (2) are left untouched, and a session
- * that starts after this call claims its own slot and is therefore unaffected.
+ * Adds a cancel session request for every registered session to the session
+ * map. This includes sessions submitted whose execution thread has not started
+ * yet. Slots that are free or already cancelling are left untouched, and a
+ * session submitted after this call claims its own slot and is therefore
+ * unaffected.
  */
 void cancelAllSessions(void) {
     for (int i = 0; i < SESSION_MAP_SIZE; i++) {
-        short running = 1;
-        std::atomic_compare_exchange_strong(&sessionMap[i], &running, (short)2);
+        int64_t entry = std::atomic_load(&sessionMap[i]);
+        if ((entry & SessionMapStateMask) == SessionMapRunning) {
+            std::atomic_compare_exchange_strong(&sessionMap[i], &entry, (entry & ~SessionMapStateMask) | SessionMapCancelRequested);
+        }
     }
     ffkit_stream_wake_sessions();
 }
@@ -732,7 +781,8 @@ void cancelAllSessions(void) {
  * @return 1 if exists, false otherwise
  */
 int cancelRequested(long sessionId) {
-    if (std::atomic_load(&sessionMap[sessionId % SESSION_MAP_SIZE]) == 2) {
+    std::atomic<int64_t> *slot = sessionMapSlot(sessionId);
+    if (slot != nullptr && std::atomic_load(slot) == sessionMapEntry(sessionId, SessionMapCancelRequested)) {
         return 1;
     } else {
         return 0;
@@ -1676,9 +1726,9 @@ static int executeFFmpeg(const long sessionId, const std::shared_ptr<std::list<s
     }
     commandCharPArray[arguments->size() + 1] = NULL;
 
-    // REGISTER THE ID BEFORE STARTING THE SESSION
+    // THE ID WAS REGISTERED WHEN THE SESSION WAS SUBMITTED, SO A CANCEL SENT
+    // BEFORE THIS THREAD STARTED IS STILL IN THE MAP
     globalSessionId = sessionId;
-    registerSessionId(sessionId);
 
     // A SHUTDOWN THAT CANCELLED ALL SESSIONS JUST BEFORE THIS ONE REGISTERED
     // STILL STOPS IT
@@ -1721,9 +1771,9 @@ int executeFFprobeToBuffer(const long sessionId, const std::shared_ptr<std::list
     }
     commandCharPArray[arguments->size() + 1] = NULL;
 
-    // REGISTER THE ID BEFORE STARTING THE SESSION
+    // THE ID WAS REGISTERED WHEN THE SESSION WAS SUBMITTED, SO A CANCEL SENT
+    // BEFORE THIS THREAD STARTED IS STILL IN THE MAP
     globalSessionId = sessionId;
-    registerSessionId(sessionId);
 
     // WHEN A BUFFER IS PROVIDED, ffprobe WRITES ITS FORMATTED OUTPUT THERE
     // INSTEAD OF THE av_log/stdout PATH. THE POINTER IS THREAD-LOCAL INSIDE
@@ -1753,7 +1803,7 @@ void *ffmpegKitInitialize() {
         sessionHistorySize = 10;
 
         for (int i = 0; i < SESSION_MAP_SIZE; i++) {
-            std::atomic_init(&sessionMap[i], (short)0);
+            std::atomic_init(&sessionMap[i], (int64_t)0);
             std::atomic_init(&sessionInTransitMessageCountMap[i], 0);
         }
 
@@ -1784,7 +1834,7 @@ void *ffmpegKitInitialize() {
         const std::string packageName = ffmpegkit::Packages::getPackageName();
         const std::string packageNamePart = packageName.empty() ? "" : packageName + "-";
 
-        printf("Loaded ffmpeg-kit-next-%s%s-%s-%s.\n", packageNamePart.c_str(), ffmpegkit::ArchDetect::getArch().c_str(), ffmpegkit::FFmpegKitConfig::getVersion().c_str(), ffmpegkit::FFmpegKitConfig::getBuildDate().c_str());
+        printf("Loaded ffmpeg-kit-next-%sweb-%s-%s-%s.\n", packageNamePart.c_str(), ffmpegkit::ArchDetect::getArch().c_str(), ffmpegkit::FFmpegKitConfig::getVersion().c_str(), ffmpegkit::FFmpegKitConfig::getBuildDate().c_str());
     });
 
     return NULL;
@@ -2504,12 +2554,24 @@ struct ExecutionEnd {
     ~ExecutionEnd() { endExecution(); }
 };
 
+/**
+ * Keeps a session registered for cancellation until it goes out of scope. The
+ * registration is made by the caller: right here for a synchronous execution,
+ * at submission for an asynchronous one.
+ */
+struct SessionRegistration {
+    const long sessionId;
+    ~SessionRegistration() { removeSession(sessionId); }
+};
+
 void ffmpegkit::FFmpegKitConfig::ffmpegExecute(const std::shared_ptr<ffmpegkit::FFmpegSession> ffmpegSession) {
     if (!beginExecution()) {
         rejectSession(ffmpegSession);
         return;
     }
     ExecutionEnd executionEnd;
+    registerSessionId(ffmpegSession->getSessionId());
+    SessionRegistration registration{ffmpegSession->getSessionId()};
     runFFmpegSession(ffmpegSession);
 }
 
@@ -2519,6 +2581,8 @@ void ffmpegkit::FFmpegKitConfig::ffprobeExecute(const std::shared_ptr<ffmpegkit:
         return;
     }
     ExecutionEnd executionEnd;
+    registerSessionId(ffprobeSession->getSessionId());
+    SessionRegistration registration{ffprobeSession->getSessionId()};
     runFFprobeSession(ffprobeSession);
 }
 
@@ -2528,20 +2592,29 @@ void ffmpegkit::FFmpegKitConfig::getMediaInformationExecute(const std::shared_pt
         return;
     }
     ExecutionEnd executionEnd;
+    registerSessionId(mediaInformationSession->getSessionId());
+    SessionRegistration registration{mediaInformationSession->getSessionId()};
     runMediaInformationSession(mediaInformationSession, waitTimeout);
 }
 
 /**
  * Keep each submission on its original detached worker. A worker claims its
  * session under the shutdown lock; one served late only rejects and releases.
+ *
+ * The session is registered for cancellation here, when it is submitted, under
+ * the same lock that admits it. The caller already reports it as running, so a
+ * cancel or cancel-all sent before the worker thread starts must still reach it.
  */
 template <typename SessionType, typename Execute> static void submitAsyncExecution(const std::shared_ptr<SessionType> &session, Execute execute) {
+    const long sessionId = session->getSessionId();
     bool accepted;
     {
         std::lock_guard<std::mutex> lock(executionMutex);
         accepted = shutdownState == LibraryRunning;
-        if (accepted)
+        if (accepted) {
             queuedExecutionCount++;
+            registerSessionId(sessionId);
+        }
     }
     if (!accepted) {
         rejectSession(session);
@@ -2549,7 +2622,9 @@ template <typename SessionType, typename Execute> static void submitAsyncExecuti
     }
     std::shared_ptr<SessionType> workerSession = session;
     try {
-        std::thread([workerSession, execute]() mutable {
+        std::thread([workerSession, execute, sessionId]() mutable {
+            // The session leaves the map however the worker ends.
+            SessionRegistration registration{sessionId};
             LibraryState state;
             bool counted;
             {
@@ -2582,6 +2657,7 @@ template <typename SessionType, typename Execute> static void submitAsyncExecuti
             }
         }).detach();
     } catch (...) {
+        removeSession(sessionId);
         std::lock_guard<std::mutex> lock(executionMutex);
         queuedExecutionCount--;
         executionMonitor.notify_all();
