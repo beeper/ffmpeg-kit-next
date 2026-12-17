@@ -256,6 +256,7 @@ open class FFmpegKit private constructor() {
              * WHEN IT IS PASSED TO THIS METHOD, A SIGINT IS GENERATED WHICH CANCELS ALL ONGOING
              * SESSIONS
              */
+            FFmpegKitWorkers.cancel(0L) // Beeper
             FFmpegKitConfig.nativeFFmpegCancel(0L)
         }
 
@@ -268,6 +269,7 @@ open class FFmpegKit private constructor() {
          */
         @JvmStatic
         fun cancel(sessionId: Long) {
+            FFmpegKitWorkers.cancel(sessionId) // Beeper
             FFmpegKitConfig.nativeFFmpegCancel(sessionId)
         }
 

@@ -1074,6 +1074,7 @@ open class FFmpegKitConfig private constructor() {
          */
         @JvmSynthetic
         internal fun runFFmpegSession(ffmpegSession: FFmpegSession) {
+            if (FFmpegKitWorkers.run(ffmpegSession)) return // Beeper
             ffmpegSession.startRunning()
 
             try {
@@ -1120,6 +1121,7 @@ open class FFmpegKitConfig private constructor() {
          */
         @JvmSynthetic
         internal fun runFFprobeSession(ffprobeSession: FFprobeSession) {
+            if (FFmpegKitWorkers.run(ffprobeSession)) return // Beeper
             ffprobeSession.startRunning()
 
             try {
@@ -1172,6 +1174,7 @@ open class FFmpegKitConfig private constructor() {
          */
         @JvmSynthetic
         internal fun runMediaInformationSession(mediaInformationSession: MediaInformationSession) {
+            if (FFmpegKitWorkers.run(mediaInformationSession)) return // Beeper
             mediaInformationSession.startRunning()
 
             try {

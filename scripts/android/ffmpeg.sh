@@ -449,6 +449,9 @@ else
   "${BASEDIR}/scripts/android/ffmpeg-kit-protocols-test.sh" "${BASEDIR}" "${BASEDIR}/src/${LIB_NAME}" 1>>"${BASEDIR}"/build.log 2>&1 || return 1
 fi
 
+# Beeper: file protocol hooks for FFmpegKitWorker
+source "${BASEDIR}"/scripts/android/beeper-ffmpeg.sh || return 1
+
 ###################################################################
 
 ./configure \

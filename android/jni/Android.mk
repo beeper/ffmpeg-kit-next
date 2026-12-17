@@ -105,3 +105,6 @@ ifeq ($(MY_BUILD_GENERIC_FFMPEG_KIT), true)
 
     $(call import-module, ffmpeg)
 endif
+
+# Beeper: FFmpegKitWorker
+include $(MY_LOCAL_PATH)/beeper.mk
