@@ -1892,17 +1892,29 @@ open class FFmpegKitConfig private constructor() {
         }
 
         /**
-         * Deletes expired sessions.
+         * Deletes the oldest sessions until the history fits <code>sessionHistorySize</code>.
+         *
+         * <p>Beeper: running sessions and sessions that ended less than
+         * <code>DEFAULT_TIMEOUT_FOR_ASYNCHRONOUS_MESSAGES_IN_TRANSMIT</code> ago are kept, since
+         * callbacks find their session through the history and would drop logs or statistics still
+         * in transit for an evicted one. The history can therefore exceed
+         * <code>sessionHistorySize</code> by the number of sessions running at the same time.
          */
         private fun deleteExpiredSessionsLocked(): List<Long> {
             val deletedSessionIds = ArrayList<Long>()
-            while (sessionHistoryList.size > sessionHistorySize) {
-                try {
-                    val expiredSession: Session = sessionHistoryList.removeAt(0)
-                    sessionHistoryMap.remove(expiredSession.getSessionId())
-                    deletedSessionIds.add(expiredSession.getSessionId())
-                } catch (_: IndexOutOfBoundsException) {
+            var excess = sessionHistoryList.size - sessionHistorySize
+            val endedBefore = System.currentTimeMillis() - AbstractSession.DEFAULT_TIMEOUT_FOR_ASYNCHRONOUS_MESSAGES_IN_TRANSMIT
+            val iterator = sessionHistoryList.iterator()
+            while (excess > 0 && iterator.hasNext()) {
+                val session = iterator.next()
+                val endTime = session.getEndTime()
+                if (session.getState() == SessionState.RUNNING || (endTime != null && endTime.time > endedBefore)) {
+                    continue
                 }
+                iterator.remove()
+                sessionHistoryMap.remove(session.getSessionId())
+                deletedSessionIds.add(session.getSessionId())
+                excess--
             }
 
             return deletedSessionIds

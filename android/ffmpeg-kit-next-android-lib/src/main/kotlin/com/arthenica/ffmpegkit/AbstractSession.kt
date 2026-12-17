@@ -261,6 +261,9 @@ abstract class AbstractSession protected constructor(
     fun startRunning() {
         this.state = SessionState.RUNNING
         this.startTime = Date()
+
+        // Beeper: a session waiting to run may have been evicted from the history; callbacks need it there.
+        FFmpegKitConfig.addSession(this)
     }
 
     /**
