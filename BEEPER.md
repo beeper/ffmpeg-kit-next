@@ -1,8 +1,17 @@
 # Beeper fork of FFmpegKitNext
 
 This fork builds the FFmpeg xcframeworks of the Beeper iOS app (beeper/beeper, `ios/Packages/AppRoot/Package.swift`).
-Branch `beeper/main` is upstream `development` plus the changes below. Only the iOS build is maintained here; the other
-platforms are untouched upstream code.
+## Branches
+
+- `main` is the Beeper branch: upstream FFmpegKitNext `development` plus the changes below and macOS CI jobs on
+  Blacksmith runners. Pull requests and releases target it.
+- `development` is an unmodified copy of upstream's `development`, which we merge from (see "Merging upstream").
+- `beeper/main` is a leftover from before `main` took over; it stays only while open pull requests still target it.
+
+Only the iOS build is maintained here; the other platforms are upstream code. The `web build scripts` and `windows build
+scripts` workflows are disabled in the repository settings (`gh workflow disable`) because upstream hasn't migrated its
+web and Windows libraries to FFmpeg n9.1 yet (their `fftools/cmdutils.c` still includes `compat/va_copy.h`, which n9.1
+removed). Turn them back on with `gh workflow enable` once an upstream merge brings that migration.
 
 ## What differs from upstream
 
@@ -45,10 +54,10 @@ unzipped xcframeworks with `.binaryTarget(name: framework, path: "<dir>/\(framew
 
 Releases are tagged `<major.minor>-<n>`, e.g. `9.1-1`, like beeper/ffmpeg-kit's Android releases. `<major.minor>` is
 `FFmpegKitVersion` in `apple/src/FFmpegKitConfig.m` without its patch number (`9.1.0` gives `9.1`) and `<n>` counts
-releases of it. Upstream tags all start with `v` (`v9.0.2`, `v8.1.1.windows`), so they can't collide. Never re-upload assets to a published release: the app pins every
-zip by checksum. Publish a new `<n>` instead.
+releases of it. Upstream tags all start with `v` (`v9.0.2`, `v8.1.1.windows`), so they can't collide. Never re-upload
+assets to a published release: the app pins every zip by checksum. Publish a new `<n>` instead.
 
-From a pushed commit on `beeper/main`:
+From a pushed commit on `main`:
 
 - `./release-ios.sh 9.1-<n>` builds locally, pushes the tag, creates the GitHub release with the eight zips
   and `checksums.txt`, and prints the `swift package compute-checksum` values.
@@ -60,14 +69,21 @@ release notes.
 
 ## Merging upstream
 
-Keep upstream history: merge, don't rebase or squash, so the next merge only brings new upstream commits.
+Keep upstream history: merge, don't rebase or squash, so the next merge only brings new upstream commits. First bring
+the fork's `development` up to upstream (it must stay a fast-forward copy), then merge it into `main` in a pull request:
 
 ```sh
 git remote add upstream https://github.com/arthenica/ffmpeg-kit-next   # once
-git fetch upstream
-git checkout -b merge-upstream origin/beeper/main
-git merge upstream/development    # or an upstream release tag
+git fetch upstream origin
+git push origin upstream/development:refs/heads/development
+git checkout -b merge-upstream origin/main
+git merge --no-ff origin/development    # or an upstream release tag
+git push origin merge-upstream
 ```
+
+The repository only allows squash merges, which would drop upstream's history. Once the pull request's CI has passed,
+land it by fast-forwarding `main` to the merge commit (`git push origin merge-upstream:main`, no force push); GitHub
+then marks the pull request as merged.
 
 Conflicts are most likely in `scripts/apple/ffmpeg.sh` (the `beeper-components.sh` hook next to the `./configure`
 call), `scripts/apple/libvpx.sh`, `scripts/function-ios.sh` and the session history code in `FFmpegKitConfig.m`. After
