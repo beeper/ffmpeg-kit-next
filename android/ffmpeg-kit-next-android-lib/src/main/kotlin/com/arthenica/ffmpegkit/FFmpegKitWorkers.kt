@@ -36,11 +36,13 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
+import android.util.SparseArray
 import com.arthenica.smartexception.java.Exceptions
 import java.io.ByteArrayOutputStream
 import java.io.FileDescriptor
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -101,9 +103,8 @@ object FFmpegKitWorkers {
     private val waiting = ArrayDeque<Execution>()
 
     /*
-     * Ids of sessions cancelled before or while they run, and the highest session id that
-     * existed when all sessions were cancelled. Ids work for sessions that are still queued in an
-     * executor, even once the session history evicted them. Guarded by lock.
+     * Ids of sessions cancelled before or while they run. Ids work for sessions that are still
+     * queued in an executor, even once the session history evicted them. Guarded by lock.
      */
     private val cancelledSessionIds = object : LinkedHashSet<Long>() {
         override fun add(element: Long): Boolean {
@@ -113,20 +114,19 @@ object FFmpegKitWorkers {
             return super.add(element)
         }
     }
-    private var cancelledAllUpTo = 0L
 
-    /* Serializes the reflected safOpen/safClose calls of the executions' binder threads */
+    /* Guards the executions' accesses to FFmpegKitConfig's SAF url registry */
     private val safLock = Any()
 
     /*
-     * Native callbacks of FFmpegKitConfig, called through reflection. The native library calls
-     * them by the same names, and consumer-rules.pro keeps them. init() looks them up, so a
-     * renamed callback fails init() instead of a running execution. Set once in init().
+     * FFmpegKitConfig's native log and statistics callbacks and its SAF url registry, used through
+     * reflection. The native library calls the callbacks by the same names, and consumer-rules.pro
+     * keeps them. init() looks them up, so a rename fails init() instead of a running execution.
+     * Set once in init().
      */
     private lateinit var logMethod: Method
     private lateinit var statisticsMethod: Method
-    private lateinit var safOpenMethod: Method
-    private lateinit var safCloseMethod: Method
+    private lateinit var safIdMapField: Field
 
     private class Worker(val component: ComponentName) : ServiceConnection {
         var bound = false
@@ -182,8 +182,7 @@ object FFmpegKitWorkers {
                     Float::class.javaPrimitiveType!!, Long::class.javaPrimitiveType!!, Double::class.javaPrimitiveType!!,
                     Double::class.javaPrimitiveType!!, Double::class.javaPrimitiveType!!
                 )
-                safOpenMethod = nativeCallback("safOpen", Int::class.javaPrimitiveType!!)
-                safCloseMethod = nativeCallback("safClose", Int::class.javaPrimitiveType!!)
+                safIdMapField = FFmpegKitConfig::class.java.getDeclaredField("safIdMap").apply { isAccessible = true }
                 this.context = context.applicationContext
                 workers = Array(maxWorkers) { Worker(ComponentName(context, SERVICES[it])) }
             }
@@ -241,8 +240,9 @@ object FFmpegKitWorkers {
     }
 
     /**
-     * Cancels a session of this process, also before it started, or all running sessions if
-     * [sessionId] is 0. Called by [FFmpegKit.cancel].
+     * Cancels a session of this process, also before it started, or if [sessionId] is 0, all
+     * running sessions and those waiting for a worker, like [FFmpegKit.cancel] cancels all running
+     * sessions in-process. Called by [FFmpegKit.cancel].
      */
     @JvmSynthetic
     internal fun cancel(sessionId: Long) {
@@ -252,13 +252,12 @@ object FFmpegKitWorkers {
             }
             if (sessionId != 0L) {
                 cancelledSessionIds.add(sessionId)
-            } else {
-                cancelledAllUpTo = maxOf(cancelledAllUpTo, FFmpegKitConfig.getSessions().maxOfOrNull { it.getSessionId() } ?: 0L)
             }
             for (execution in executions) {
                 if (sessionId != 0L && execution.sessionId != sessionId) {
                     continue
                 }
+                cancelledSessionIds.add(execution.sessionId)
                 try {
                     execution.dispatchedTo?.cancel(execution)
                 } catch (ignored: android.os.RemoteException) {
@@ -344,6 +343,7 @@ object FFmpegKitWorkers {
                 release(worker)
             }
             execution.finishFifoCopies()
+            execution.unregisterSafUrls()
             synchronized(lock) {
                 cancelledSessionIds.remove(execution.sessionId)
             }
@@ -512,7 +512,10 @@ object FFmpegKitWorkers {
         /* Guarded by lock */
         var dispatchedTo: IFFmpegKitWorker? = null
 
-        fun cancelRequested(): Boolean = synchronized(lock) { sessionId in cancelledSessionIds || sessionId <= cancelledAllUpTo }
+        fun cancelRequested(): Boolean = synchronized(lock) { sessionId in cancelledSessionIds }
+
+        /* SAF urls this execution opened, by id. Guarded by safLock. */
+        private val safUrls = HashMap<Int, FFmpegKitConfig.SAFProtocolUrl>()
 
         override fun log(level: Int, message: String) {
             logMethod.invoke(null, sessionId, level, message.toByteArray(Charsets.UTF_8))
@@ -530,24 +533,47 @@ object FFmpegKitWorkers {
                 android.util.Log.w(FFmpegKitConfig.TAG, "Session $sessionId: refused to open SAF id $safId.")
                 return null
             }
+            // Each open gets a descriptor of its own, like in-process, where FFmpeg may open a url
+            // again while it's open, e.g. the mov muxer for +faststart. The url stays registered
+            // until the execution ends, see unregisterSafUrls().
+            val url = synchronized(safLock) {
+                safUrls.getOrPut(safId) {
+                    @Suppress("UNCHECKED_CAST")
+                    (safIdMapField.get(null) as SparseArray<FFmpegKitConfig.SAFProtocolUrl>).get(safId) ?: run {
+                        android.util.Log.e(FFmpegKitConfig.TAG, "Session $sessionId: SAF id $safId not found.")
+                        return null
+                    }
+                }
+            }
             // Content providers of this process would otherwise check the worker's isolated uid
             val identity = Binder.clearCallingIdentity()
             try {
-                // safOpen keeps the descriptor in the SAF url until safClose, so another
-                // execution opening the same url in between would replace it
-                synchronized(safLock) {
-                    val fd = safOpenMethod.invoke(null, safId) as Int
-                    if (fd == 0) {
-                        return null
-                    }
-                    try {
-                        return ParcelFileDescriptor.fromFd(fd)
-                    } finally {
-                        safCloseMethod.invoke(null, fd)
-                    }
-                }
+                return url.contentResolver.openFileDescriptor(url.uri, url.openMode)
+            } catch (e: Exception) {
+                android.util.Log.e(FFmpegKitConfig.TAG, "Session $sessionId: failed to open SAF id $safId.", e)
+                return null
             } finally {
                 Binder.restoreCallingIdentity(identity)
+            }
+        }
+
+        /**
+         * Unregisters the non-reusable SAF urls this execution opened, as FFmpegKitConfig does
+         * in-process once FFmpeg closes them.
+         */
+        fun unregisterSafUrls() {
+            synchronized(safLock) {
+                if (safUrls.isEmpty()) {
+                    return
+                }
+                @Suppress("UNCHECKED_CAST")
+                val safIdMap = safIdMapField.get(null) as SparseArray<FFmpegKitConfig.SAFProtocolUrl>
+                for ((safId, url) in safUrls) {
+                    if (!url.reusable && safIdMap.get(safId) === url) {
+                        safIdMap.delete(safId)
+                    }
+                }
+                safUrls.clear()
             }
         }
 

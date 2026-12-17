@@ -49,7 +49,8 @@ Until then, and in other processes of the app, sessions fail with "FFmpegKitWork
 process." instead of running unsandboxed. Only the workers themselves run FFmpeg in-process. `init()` throws if
 `FFmpegKitConfig`'s native callbacks changed (see below), so that breaks at app start instead of during an execution.
 Everything else uses the regular API: `FFmpegKit`, `FFprobeKit`, `FFmpegKitConfig` and the session objects behave the
-same, and `FFmpegKit.cancel()` reaches executions in workers, also before they started.
+same, and `FFmpegKit.cancel(id)` reaches executions in workers, also before they started. `FFmpegKit.cancel()` cancels
+the running sessions and those waiting for a worker.
 
 - `FFmpegKitWorkers` (calling process) runs each session on the thread that would have run it in-process, waits for a
   free worker in the order the sessions asked for one, binds it on first use and unbinds it after a minute without
@@ -61,8 +62,9 @@ same, and `FFmpegKit.cancel()` reaches executions in workers, also before they s
   in workers. The worker asks the calling process to open the file, which allows only the absolute paths of the
   execution's arguments (`FileAllowlist`): inputs after `-i` read-only, outputs writable, and image sequences
   (`%05d`) matching their pattern. Named pipes from `registerNewFFmpegPipe` are copied through anonymous pipes.
-  `ffkitsaf:` urls are opened the same way, through `FFmpegKitConfig`'s own `safOpen`/`safClose`, serialized because
-  they keep the descriptor in the shared SAF url between the two calls.
+  `ffkitsaf:` urls are opened the same way: the calling process looks the url up in `FFmpegKitConfig`'s SAF registry
+  and opens a new descriptor for each open, so FFmpeg can open a url again while it's open (e.g. the mov muxer for
+  `+faststart`). Non-reusable urls are unregistered when the execution ends.
 - Cancel: FFmpeg doesn't notice a cancel while blocked in some calls, such as reading a pipe. A worker whose cancelled
   execution hasn't ended after 10 seconds exits, and the calling process completes the session as cancelled.
 - Crashes: Android drops tombstones of isolated processes, so `libffmpegkitworker` installs a crash handler that
@@ -117,9 +119,9 @@ To keep merges of upstream easy, the edits to upstream files are kept to these l
 - `AbstractSession.kt`: `startRunning()` adds the session back to the history.
 - `FFmpegKit.kt`: one line in each `cancel()` that calls `FFmpegKitWorkers.cancel()`.
 
-`FFmpegKitWorkers` calls `FFmpegKitConfig`'s private `log`, `statistics`, `safOpen` and `safClose` through
-reflection. The native library calls them by these names too, and `consumer-rules.pro` keeps them.
-`FFmpegKitWorkersTest` fails if they change.
+`FFmpegKitWorkers` calls `FFmpegKitConfig`'s private `log` and `statistics` and reads its `safIdMap` through
+reflection. The native library calls the callbacks by these names too; `consumer-rules.pro` and
+`beeper-consumer-rules.pro` keep all three. `FFmpegKitWorkersTest` fails if they change.
 
 ## Merging upstream
 

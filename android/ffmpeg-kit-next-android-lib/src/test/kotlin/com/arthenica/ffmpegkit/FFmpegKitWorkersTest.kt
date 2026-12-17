@@ -19,16 +19,17 @@
 
 package com.arthenica.ffmpegkit
 
+import org.junit.Assert
 import org.junit.Test
 
 class FFmpegKitWorkersTest {
 
     /**
-     * FFmpegKitWorkers calls these through reflection, see beeper/ANDROID.md. Fails after an
-     * upstream merge that renamed them or changed their parameters.
+     * FFmpegKitWorkers uses these through reflection, see beeper/ANDROID.md. Fails after an
+     * upstream merge that renamed them or changed their types.
      */
     @Test
-    fun nativeCallbacksExist() {
+    fun reflectedMembersExist() {
         val config = FFmpegKitConfig::class.java
         config.getDeclaredMethod("log", Long::class.javaPrimitiveType, Int::class.javaPrimitiveType, ByteArray::class.java)
         config.getDeclaredMethod(
@@ -36,7 +37,6 @@ class FFmpegKitWorkersTest {
             Float::class.javaPrimitiveType, Long::class.javaPrimitiveType, Double::class.javaPrimitiveType,
             Double::class.javaPrimitiveType, Double::class.javaPrimitiveType
         )
-        config.getDeclaredMethod("safOpen", Int::class.javaPrimitiveType)
-        config.getDeclaredMethod("safClose", Int::class.javaPrimitiveType)
+        Assert.assertEquals(android.util.SparseArray::class.java, config.getDeclaredField("safIdMap").type)
     }
 }
