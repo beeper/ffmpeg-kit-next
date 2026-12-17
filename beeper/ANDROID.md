@@ -1,8 +1,8 @@
 # Beeper Android build
 
 This fork builds the FFmpeg AAR of the Beeper Android app as `com.beeper:ffmpeg-kit-next`. On top of upstream it adds
-isolated worker processes, a component allowlist, debug info for crash symbolization, a session history fix and a
-release workflow. Everything is in new files except the hook lines listed under "Changes to upstream files".
+isolated worker processes, a component allowlist, debug info for crash symbolization, newer external libraries, a
+session history fix, global complete callbacks for synchronous executions and a release workflow. Everything is in new files except the hook lines listed under "Changes to upstream files".
 
 ## Building
 
@@ -17,11 +17,14 @@ export ANDROID_NDK_ROOT=$ANDROID_SDK_ROOT/ndk/28.1.13356709
 `build-android.sh` enables the external libraries the app needs (dav1d, lame, libtheora, libvpx, libwebp,
 openh264, opus, MediaCodec, zlib), adds line tables for symbolizing crashes, and passes extra arguments to
 `android.sh`, e.g. `--disable-arch-arm-v7a` for a faster local build. The AAR ends up in
-`android/ffmpeg-kit-next-android-lib/build/outputs/aar/`. To try it in the app, publish it to `~/.m2`:
+`android/ffmpeg-kit-next-android-lib/build/outputs/aar/`.
 
-```sh
-cd android && VERSION=9.1-0-local ./gradlew -I ../beeper/android/publish.gradle publishReleasePublicationToMavenLocal
-```
+The libraries that decode untrusted media (dav1d, libvpx, opus) and openh264 are pinned to newer releases than
+upstream's `scripts/source.sh` with `--lib-version-*`. Drop a pin once upstream catches up.
+
+To try a build in the app, `./build-android.sh --local` also publishes it to `~/.m2` as
+`com.beeper:ffmpeg-kit-next:local` (or `$VERSION`), with its POM, so transitive dependencies come along. Any NDK works
+for `--local` builds. The app has to resolve it from `mavenLocal()`.
 
 ## Releasing
 
@@ -36,19 +39,21 @@ On Android, the app can run every FFmpeg and FFprobe execution in an isolated wo
 process. A crash in FFmpeg then only kills the worker, and code running in a worker can't read the app's files,
 since isolated processes have no permissions of their own.
 
-The feature is off until the app enables it. Call this once in the app's main process:
+Call this once in the app's main process:
 
 ```kotlin
-FFmpegKitWorkers.init(context) // one worker per CPU core, at most 8
+FFmpegKitWorkers.init(context) // one worker per two CPU cores, at most 8
 ```
 
-`init()` throws if `FFmpegKitConfig`'s native callbacks changed (see below), so that breaks at app start instead of
-during an execution. Calls in other processes, including the workers themselves, have no effect, and sessions in
-those processes keep running in-process. Everything else uses the regular API: `FFmpegKit`, `FFprobeKit`,
-`FFmpegKitConfig` and the session objects behave the same, and `FFmpegKit.cancel()` reaches executions in workers.
+Until then, and in other processes of the app, sessions fail with "FFmpegKitWorkers.init() was not called in this
+process." instead of running unsandboxed. Only the workers themselves run FFmpeg in-process. `init()` throws if
+`FFmpegKitConfig`'s native callbacks changed (see below), so that breaks at app start instead of during an execution.
+Everything else uses the regular API: `FFmpegKit`, `FFprobeKit`, `FFmpegKitConfig` and the session objects behave the
+same, and `FFmpegKit.cancel()` reaches executions in workers, also before they started.
 
 - `FFmpegKitWorkers` (calling process) runs each session on the thread that would have run it in-process, waits for a
-  free worker, binds it on first use and unbinds it after a minute without use. Logs and statistics arrive through
+  free worker in the order the sessions asked for one, binds it on first use and unbinds it after a minute without
+  use. Cancels are recorded by session id, so they also reach sessions still queued in an async executor. Logs and statistics arrive through
   `FFmpegKitConfig`'s own native callbacks, so session callbacks, global callbacks and log redirection work as usual.
 - `FFmpegKitWorker` (the `:ffmpeg0` to `:ffmpeg7` services in the library manifest) runs the execution through the
   regular session API in its own process, one execution at a time, and forwards logs and statistics.
@@ -56,7 +61,10 @@ those processes keep running in-process. Everything else uses the regular API: `
   in workers. The worker asks the calling process to open the file, which allows only the absolute paths of the
   execution's arguments (`FileAllowlist`): inputs after `-i` read-only, outputs writable, and image sequences
   (`%05d`) matching their pattern. Named pipes from `registerNewFFmpegPipe` are copied through anonymous pipes.
-  `ffkitsaf:` urls are opened the same way.
+  `ffkitsaf:` urls are opened the same way, through `FFmpegKitConfig`'s own `safOpen`/`safClose`, serialized because
+  they keep the descriptor in the shared SAF url between the two calls.
+- Cancel: FFmpeg doesn't notice a cancel while blocked in some calls, such as reading a pipe. A worker whose cancelled
+  execution hasn't ended after 10 seconds exits, and the calling process completes the session as cancelled.
 - Crashes: Android drops tombstones of isolated processes, so `libffmpegkitworker` installs a crash handler that
   writes a debuggerd-style backtrace. The session fails with "FFmpegKit worker process … died." followed by that
   backtrace, which `ndk-stack` can symbolize with the unstripped libraries of the release's AAR.
@@ -77,6 +85,12 @@ Not supported in workers:
 its on-device bridges use. Before removing a component, grep every FFmpeg call in the app and in the bridges it ships.
 After an FFmpeg bump, check `build.log` for names configure no longer knows ("did not match anything").
 
+## Global complete callbacks
+
+Upstream only notifies the global complete callbacks (`FFmpegKitConfig.enableFFmpegSessionCompleteCallback` and the
+FFprobe and media information ones) for asynchronous executions. `SyncCompleteCallbacks` notifies them after
+synchronous executions too, so a global callback sees every session.
+
 ## Session history
 
 Log and statistics callbacks find their session through the session history, which upstream trims to
@@ -93,11 +107,13 @@ To keep merges of upstream easy, the edits to upstream files are kept to these l
   applies `tools/protocols/beeper/` (the file protocol hooks), keeps debug info and adds the component allowlist.
 - `android/jni/Android.mk`: includes `android/jni/beeper.mk` after `build.mk`. It disables stripping for all
   modules and builds `libffmpegkitworker`.
-- `android/ffmpeg-kit-next-android-lib/build.gradle`: `buildFeatures { aidl true }` and `keepDebugSymbols`.
+- `android/ffmpeg-kit-next-android-lib/build.gradle`: `buildFeatures { aidl true }`, `beeper-consumer-rules.pro`
+  (keeps the worker's JNI callbacks) and `keepDebugSymbols`.
 - `android/ffmpeg-kit-next-android-lib/src/main/AndroidManifest.xml`: the worker services.
 - `FFmpegKitConfig.kt`: one line at the top of `runFFmpegSession`, `runFFprobeSession` and
-  `runMediaInformationSession` that hands the session to `FFmpegKitWorkers.run()`, and the eviction rule in
-  `deleteExpiredSessionsLocked`.
+  `runMediaInformationSession` that hands the session to `FFmpegKitWorkers.run()`, one line in `ffmpegExecute`,
+  `ffprobeExecute` and `getMediaInformationExecute` that calls `SyncCompleteCallbacks.notify()`, and the eviction rule
+  in `deleteExpiredSessionsLocked`.
 - `AbstractSession.kt`: `startRunning()` adds the session back to the history.
 - `FFmpegKit.kt`: one line in each `cancel()` that calls `FFmpegKitWorkers.cancel()`.
 
