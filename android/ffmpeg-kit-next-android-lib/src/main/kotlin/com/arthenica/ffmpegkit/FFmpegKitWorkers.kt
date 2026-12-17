@@ -98,19 +98,15 @@ object FFmpegKitWorkers {
     /* Sessions cancelled before or while they run. Guarded by lock. */
     private val cancelledSessions: MutableSet<Session> = Collections.newSetFromMap(WeakHashMap())
 
-    /* Native callbacks of FFmpegKitConfig. Their names are fixed by the native library and kept by consumer-rules.pro. */
-    private val logMethod: Method by lazy {
-        nativeCallback("log", Long::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!, ByteArray::class.java)
-    }
-    private val statisticsMethod: Method by lazy {
-        nativeCallback(
-            "statistics", Long::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!, Float::class.javaPrimitiveType!!,
-            Float::class.javaPrimitiveType!!, Long::class.javaPrimitiveType!!, Double::class.javaPrimitiveType!!,
-            Double::class.javaPrimitiveType!!, Double::class.javaPrimitiveType!!
-        )
-    }
-    private val safOpenMethod: Method by lazy { nativeCallback("safOpen", Int::class.javaPrimitiveType!!) }
-    private val safCloseMethod: Method by lazy { nativeCallback("safClose", Int::class.javaPrimitiveType!!) }
+    /*
+     * Native callbacks of FFmpegKitConfig, called through reflection. The native library calls
+     * them by the same names, and consumer-rules.pro keeps them. init() looks them up, so a
+     * renamed callback fails init() instead of a running execution. Set once in init().
+     */
+    private lateinit var logMethod: Method
+    private lateinit var statisticsMethod: Method
+    private lateinit var safOpenMethod: Method
+    private lateinit var safCloseMethod: Method
 
     private class Worker(val component: ComponentName) : ServiceConnection {
         var bound = false
@@ -149,6 +145,7 @@ object FFmpegKitWorkers {
     /**
      * Initializes the worker pool. Later calls have no effect, and so do calls in a worker process.
      *
+     * @throws NoSuchMethodException if FFmpegKitConfig's native callbacks changed, see beeper/ANDROID.md
      * @param maxWorkers how many executions run at the same time, between 1 and 8
      */
     @JvmStatic
@@ -159,6 +156,14 @@ object FFmpegKitWorkers {
         }
         synchronized(lock) {
             if (this.context == null) {
+                logMethod = nativeCallback("log", Long::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!, ByteArray::class.java)
+                statisticsMethod = nativeCallback(
+                    "statistics", Long::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!, Float::class.javaPrimitiveType!!,
+                    Float::class.javaPrimitiveType!!, Long::class.javaPrimitiveType!!, Double::class.javaPrimitiveType!!,
+                    Double::class.javaPrimitiveType!!, Double::class.javaPrimitiveType!!
+                )
+                safOpenMethod = nativeCallback("safOpen", Int::class.javaPrimitiveType!!)
+                safCloseMethod = nativeCallback("safClose", Int::class.javaPrimitiveType!!)
                 this.context = context.applicationContext
                 workers = Array(maxWorkers) { Worker(ComponentName(context, SERVICES[it])) }
             }
