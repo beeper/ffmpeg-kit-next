@@ -42,8 +42,6 @@ import java.io.FileDescriptor
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.lang.reflect.Method
-import java.util.Collections
-import java.util.WeakHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
@@ -54,10 +52,11 @@ import java.util.concurrent.TimeUnit
  * in-process. Workers are isolated processes, so a compromised or crashing FFmpeg can't reach
  * the app's data or take down the app.
  *
- * <p>Call [init] once in the app's main process to enable the pool. Without it, sessions run
- * in-process as upstream. Each worker runs one execution at a time; the thread that runs a
- * session waits for a free worker. A worker is bound when it is first needed and unbound after
- * [IDLE_TIMEOUT_MILLIS] without use, which makes its process exit.
+ * <p>Call [init] once in the app's main process. Until then, and in other processes of the app,
+ * sessions fail instead of running unsandboxed; only the workers themselves run FFmpeg
+ * in-process. Each worker runs one execution at a time; the threads that run sessions wait for a
+ * free worker in the order they asked for one. A worker is bound when it is first needed and
+ * unbound after [IDLE_TIMEOUT_MILLIS] without use, which makes its process exit.
  *
  * <p>Process-wide settings other than the log level, such as environment variables set with
  * [FFmpegKitConfig.setEnvironmentVariable] and ignored signals, don't reach the workers.
@@ -83,6 +82,9 @@ object FFmpegKitWorkers {
     /** Limits what a compromised worker can make this process buffer. A real report is far smaller. */
     private const val MAX_CRASH_REPORT_BYTES = 64 * 1024
 
+    /** Cancels of sessions that never run would otherwise accumulate */
+    private const val MAX_CANCELLED_SESSION_IDS = 1024
+
     private val lock = Object()
 
     /* Runs idle timeouts and, from API level 29 on, the service connection callbacks */
@@ -95,8 +97,26 @@ object FFmpegKitWorkers {
     private var workers: Array<Worker> = emptyArray()
     private val executions = ArrayList<Execution>()
 
-    /* Sessions cancelled before or while they run. Guarded by lock. */
-    private val cancelledSessions: MutableSet<Session> = Collections.newSetFromMap(WeakHashMap())
+    /* Executions waiting for a free worker, in the order they asked for one. Guarded by lock. */
+    private val waiting = ArrayDeque<Execution>()
+
+    /*
+     * Ids of sessions cancelled before or while they run, and the highest session id that
+     * existed when all sessions were cancelled. Ids work for sessions that are still queued in an
+     * executor, even once the session history evicted them. Guarded by lock.
+     */
+    private val cancelledSessionIds = object : LinkedHashSet<Long>() {
+        override fun add(element: Long): Boolean {
+            if (size >= MAX_CANCELLED_SESSION_IDS) {
+                remove(first())
+            }
+            return super.add(element)
+        }
+    }
+    private var cancelledAllUpTo = 0L
+
+    /* Serializes the reflected safOpen/safClose calls of the executions' binder threads */
+    private val safLock = Any()
 
     /*
      * Native callbacks of FFmpegKitConfig, called through reflection. The native library calls
@@ -135,11 +155,11 @@ object FFmpegKitWorkers {
     }
 
     /**
-     * Initializes the worker pool with one worker per CPU core, at most 8.
+     * Initializes the worker pool with one worker per two CPU cores, at most 8.
      */
     @JvmStatic
     fun init(context: Context) {
-        init(context, Runtime.getRuntime().availableProcessors().coerceIn(1, SERVICES.size))
+        init(context, (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, SERVICES.size))
     }
 
     /**
@@ -173,17 +193,20 @@ object FFmpegKitWorkers {
     /**
      * Runs a session in a worker, called by [FFmpegKitConfig] in place of running it in-process.
      *
-     * @return false if the pool isn't initialized, so the session should run in-process
+     * @return false in a worker process, where the session runs in-process
      */
     @JvmSynthetic
     internal fun run(session: AbstractSession): Boolean {
-        synchronized(lock) {
-            if (context == null) {
-                return false
-            }
+        val initialized = synchronized(lock) { context != null }
+        if (!initialized && isIsolatedProcess()) {
+            return false
         }
 
         session.startRunning()
+        if (!initialized) {
+            session.fail(IllegalStateException("FFmpegKitWorkers.init() was not called in this process."))
+            return true
+        }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && Looper.getMainLooper().isCurrentThread) {
             // Before API level 29, service connections are reported to the main thread, which would wait for them
             session.fail(IllegalStateException("FFmpegKit can't wait for a worker on the main thread before API level 29."))
@@ -228,13 +251,14 @@ object FFmpegKitWorkers {
                 return
             }
             if (sessionId != 0L) {
-                FFmpegKitConfig.getSession(sessionId)?.let { cancelledSessions.add(it) }
+                cancelledSessionIds.add(sessionId)
+            } else {
+                cancelledAllUpTo = maxOf(cancelledAllUpTo, FFmpegKitConfig.getSessions().maxOfOrNull { it.getSessionId() } ?: 0L)
             }
             for (execution in executions) {
                 if (sessionId != 0L && execution.sessionId != sessionId) {
                     continue
                 }
-                cancelledSessions.add(execution.session)
                 try {
                     execution.dispatchedTo?.cancel(execution)
                 } catch (ignored: android.os.RemoteException) {
@@ -250,13 +274,19 @@ object FFmpegKitWorkers {
         val binder: IFFmpegKitWorker
         synchronized(lock) {
             executions.add(execution)
+            waiting.add(execution)
             try {
-                var free = findWorker(true)
-                while (free == null && !execution.cancelRequested()) {
+                var free: Worker? = null
+                while (!execution.cancelRequested()) {
+                    free = if (waiting.firstOrNull() === execution) findWorker(true) else null
+                    if (free != null) {
+                        break
+                    }
                     waitForChange()
-                    free = findWorker(true)
                 }
-                if (free == null) {
+                waiting.remove(execution)
+                lock.notifyAll()
+                if (free == null || execution.cancelRequested()) {
                     return ReturnCode.CANCEL
                 }
                 worker = free
@@ -299,7 +329,12 @@ object FFmpegKitWorkers {
                             disconnect(worker)
                         }
                     }
-                    throw workerDied(worker, e, readCrashReport(crashReport))
+                    val report = readCrashReport(crashReport)
+                    if (execution.cancelRequested() && report == null) {
+                        // The worker exits when a cancelled execution doesn't stop in time
+                        return ReturnCode.CANCEL
+                    }
+                    throw workerDied(worker, e, report)
                 }
             }
         } finally {
@@ -310,7 +345,7 @@ object FFmpegKitWorkers {
             }
             execution.finishFifoCopies()
             synchronized(lock) {
-                cancelledSessions.remove(execution.session)
+                cancelledSessionIds.remove(execution.sessionId)
             }
         }
     }
@@ -477,7 +512,7 @@ object FFmpegKitWorkers {
         /* Guarded by lock */
         var dispatchedTo: IFFmpegKitWorker? = null
 
-        fun cancelRequested(): Boolean = synchronized(lock) { session in cancelledSessions }
+        fun cancelRequested(): Boolean = synchronized(lock) { sessionId in cancelledSessionIds || sessionId <= cancelledAllUpTo }
 
         override fun log(level: Int, message: String) {
             logMethod.invoke(null, sessionId, level, message.toByteArray(Charsets.UTF_8))
@@ -498,14 +533,18 @@ object FFmpegKitWorkers {
             // Content providers of this process would otherwise check the worker's isolated uid
             val identity = Binder.clearCallingIdentity()
             try {
-                val fd = safOpenMethod.invoke(null, safId) as Int
-                if (fd == 0) {
-                    return null
-                }
-                try {
-                    return ParcelFileDescriptor.fromFd(fd)
-                } finally {
-                    safCloseMethod.invoke(null, fd)
+                // safOpen keeps the descriptor in the SAF url until safClose, so another
+                // execution opening the same url in between would replace it
+                synchronized(safLock) {
+                    val fd = safOpenMethod.invoke(null, safId) as Int
+                    if (fd == 0) {
+                        return null
+                    }
+                    try {
+                        return ParcelFileDescriptor.fromFd(fd)
+                    } finally {
+                        safCloseMethod.invoke(null, fd)
+                    }
                 }
             } finally {
                 Binder.restoreCallingIdentity(identity)

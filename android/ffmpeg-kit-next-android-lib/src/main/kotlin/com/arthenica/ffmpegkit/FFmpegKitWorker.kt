@@ -25,6 +25,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import android.os.RemoteException
 import android.os.SystemClock
 import android.system.OsConstants
@@ -142,10 +143,13 @@ abstract class FFmpegKitWorker : Service() {
 
         /* Guarded by lock */
         private var cancelRetries: ScheduledFuture<*>? = null
+        private var cancelTimeout: ScheduledFuture<*>? = null
 
         /**
          * Cancels the session. A cancel that arrives just before FFmpeg registered the session
-         * would be lost, so it is repeated until the execution ends.
+         * would be lost, so it is repeated until the execution ends. FFmpeg doesn't notice a
+         * cancel while it waits in some blocking calls, such as reading a pipe, so the worker exits
+         * if the execution doesn't end in time. The caller then completes it as cancelled.
          */
         fun cancel() {
             FFmpegKit.cancel(sessionId)
@@ -153,11 +157,20 @@ abstract class FFmpegKitWorker : Service() {
                 cancelRetries = cancelScheduler.scheduleWithFixedDelay(
                     { FFmpegKit.cancel(sessionId) }, CANCEL_RETRY_MILLIS, CANCEL_RETRY_MILLIS, TimeUnit.MILLISECONDS
                 )
+                cancelTimeout = cancelScheduler.schedule({
+                    synchronized(lock) {
+                        if (running === this) {
+                            android.util.Log.w(FFmpegKitConfig.TAG, "Cancelled execution didn't end in $CANCEL_TIMEOUT_MILLIS ms, exiting the worker.")
+                            Process.killProcess(Process.myPid())
+                        }
+                    }
+                }, CANCEL_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
             }
         }
 
         fun finish() {
             cancelRetries?.cancel(false)
+            cancelTimeout?.cancel(false)
         }
     }
 
@@ -168,6 +181,7 @@ abstract class FFmpegKitWorker : Service() {
         internal const val TYPE_MEDIA_INFORMATION = 2
 
         private const val CANCEL_RETRY_MILLIS = 50L
+        private const val CANCEL_TIMEOUT_MILLIS = 10_000L
 
         private val lock = Object()
 

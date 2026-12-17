@@ -26,9 +26,12 @@ android {
         }
     }
 
-    // Beeper: FFmpegKitWorker's binder interfaces
+    // Beeper: FFmpegKitWorker's binder interfaces and native callbacks
     buildFeatures {
         aidl true
+    }
+    defaultConfig {
+        consumerProguardFiles 'beeper-consumer-rules.pro'
     }
 
     // Beeper: apps strip the libraries when they package them, and can keep the symbols for crash reports
