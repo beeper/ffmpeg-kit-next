@@ -1063,6 +1063,7 @@ open class FFmpegKitConfig private constructor() {
             }
             try {
                 runFFmpegSession(ffmpegSession)
+                SyncCompleteCallbacks.notify(ffmpegSession) // Beeper
             } finally {
                 LibraryState.endExecution()
             }
@@ -1110,6 +1111,7 @@ open class FFmpegKitConfig private constructor() {
             }
             try {
                 runFFprobeSession(ffprobeSession)
+                SyncCompleteCallbacks.notify(ffprobeSession) // Beeper
             } finally {
                 LibraryState.endExecution()
             }
@@ -1163,6 +1165,7 @@ open class FFmpegKitConfig private constructor() {
             }
             try {
                 runMediaInformationSession(mediaInformationSession)
+                SyncCompleteCallbacks.notify(mediaInformationSession) // Beeper
             } finally {
                 LibraryState.endExecution()
             }
