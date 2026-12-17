@@ -136,13 +136,14 @@ The `beeper android` workflow catches upstream changes that would otherwise undo
 `beeper/android/check.sh` runs locally too:
 
 - `check.sh sources` fails if `scripts/source.sh` reached a version pinned in `build-android.sh` (drop the pin),
-  or if a native execute is called anywhere but at the end of a `run*Session` that starts with the
+  or if a native execute is called anywhere but inside a `run*Session` that starts with the
   `FFmpegKitWorkers.run()` hook.
 - `check.sh build` fails if the build didn't apply the component allowlist, e.g. because upstream renamed
   `CONFIGURE_POSTFIX`.
 - `FFmpegKitWorkersTest` fails if the reflected native callbacks changed, and the build fails at `beeper-ffmpeg.sh`
   if `tools/protocols/beeper/libavformat_file_hooks.patch` no longer applies.
 
-After merging, also check:
+After merging, also check that:
+
 - `./gradlew ffmpeg-kit-next-android-lib:testReleaseUnitTest` passes in `android/`, then build, try the AAR in the
   app and release.
