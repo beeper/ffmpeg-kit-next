@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish a GitHub release (only when run on a <version>-beeper.<n> tag)
+        description: Publish a GitHub release (only when run on a <major.minor>-<n> tag, e.g. 9.1-1)
         type: boolean
         default: false
 
@@ -49,8 +49,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [[ "$GITHUB_REF_TYPE" != tag || ! "$GITHUB_REF_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+-beeper\.[0-9]+$ ]]; then
-            echo "::error::Publish only runs on a <version>-beeper.<n> tag, not $GITHUB_REF"
+          if [[ "$GITHUB_REF_TYPE" != tag || ! "$GITHUB_REF_NAME" =~ ^[0-9]+\.[0-9]+-[0-9]+$ ]]; then
+            echo "::error::Publish only runs on a <major.minor>-<n> tag such as 9.1-1, not $GITHUB_REF"
+            exit 1
+          fi
+          kit=$(sed -n 's/^NSString \*const FFmpegKitVersion = @"\([^"]*\)";$/\1/p' apple/src/FFmpegKitConfig.m)
+          if [[ "$kit" != "${GITHUB_REF_NAME%-*}" && "$kit" != "${GITHUB_REF_NAME%-*}".* ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match FFmpegKitVersion $kit"
             exit 1
           fi
           # The app pins every zip by checksum, so a published release must never get new assets.

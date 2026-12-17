@@ -43,16 +43,16 @@ unzipped xcframeworks with `.binaryTarget(name: framework, path: "<dir>/\(framew
 
 ## Releasing
 
-Releases are tagged `<FFmpegKitVersion>-beeper.<n>`, e.g. `9.1.0-beeper.1`, where `FFmpegKitVersion` is the version in
-`apple/src/FFmpegKitConfig.m` and `<n>` counts Beeper releases of that version. Upstream tags all start with `v`
-(`v9.0.2`, `v8.1.1.windows`), so they can't collide. Never re-upload assets to a published release: the app pins every
+Releases are tagged `<major.minor>-<n>`, e.g. `9.1-1`, like beeper/ffmpeg-kit's Android releases. `<major.minor>` is
+`FFmpegKitVersion` in `apple/src/FFmpegKitConfig.m` without its patch number (`9.1.0` gives `9.1`) and `<n>` counts
+releases of it. Upstream tags all start with `v` (`v9.0.2`, `v8.1.1.windows`), so they can't collide. Never re-upload assets to a published release: the app pins every
 zip by checksum. Publish a new `<n>` instead.
 
 From a pushed commit on `beeper/main`:
 
-- `./release-ios.sh 9.1.0-beeper.<n>` builds locally, pushes the tag, creates the GitHub release with the eight zips
+- `./release-ios.sh 9.1-<n>` builds locally, pushes the tag, creates the GitHub release with the eight zips
   and `checksums.txt`, and prints the `swift package compute-checksum` values.
-- `./release-ios.sh --ci 9.1.0-beeper.<n>` pushes the tag and starts the `beeper ios` workflow with `publish=true`,
+- `./release-ios.sh --ci 9.1-<n>` pushes the tag and starts the `beeper ios` workflow with `publish=true`,
   which builds, tests and publishes the release on the `xcode-27` runner.
 
 Then update `ffmpegRelease` and `ffmpegFrameworks` in beeper/beeper's `ios/Packages/AppRoot/Package.swift` from the

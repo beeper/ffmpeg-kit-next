@@ -8,8 +8,9 @@ set -euo pipefail
 #   ./release-ios.sh --ci <version>   tags HEAD, pushes the tag and starts the "beeper ios" workflow,
 #                                     which builds and publishes the same release on a GitHub runner
 #
-# <version> is <FFmpegKitVersion>-beeper.<n>, e.g. 9.1.0-beeper.1. Upstream tags all start with "v"
-# (v9.0.2, v8.1.1.windows), so these can't collide with them.
+# <version> is <major.minor>-<n>, e.g. 9.1-1, the scheme of beeper/ffmpeg-kit's Android releases: <major.minor> is
+# the ffmpeg-kit version (FFmpegKitVersion in apple/src/FFmpegKitConfig.m without its patch number) and <n> counts
+# releases of it. Upstream tags all start with "v" (v9.0.2, v8.1.1.windows), so these can't collide with them.
 
 REPO=beeper/ffmpeg-kit-next
 FRAMEWORKS=(ffmpegkit libavcodec libavdevice libavfilter libavformat libavutil libswresample libswscale)
@@ -17,7 +18,7 @@ OUTPUT=prebuilt/beeper-ios
 CONFIG_FILE=apple/src/FFmpegKitConfig.m
 
 usage() {
-  echo "Usage: $0 [--ci] <version>, e.g. $0 9.1.0-beeper.1" >&2
+  echo "Usage: $0 [--ci] <version>, e.g. $0 9.1-1" >&2
   exit 1
 }
 
@@ -28,14 +29,16 @@ if [[ ${1:-} == "--ci" ]]; then
 fi
 [[ $# -eq 1 ]] || usage
 TAG=$1
-[[ ${TAG} =~ ^([0-9]+\.[0-9]+\.[0-9]+)-beeper\.[0-9]+$ ]] || usage
-KIT_VERSION=${BASH_REMATCH[1]}
+[[ ${TAG} =~ ^[0-9]+\.[0-9]+-[0-9]+$ ]] || usage
+# The ffmpeg-kit version is the part before the "-", e.g. 9.1 for 9.1-1.
+KIT_VERSION=${TAG%-*}
 
 cd "$(dirname "$0")"
 
-# The tag names the ffmpeg-kit version that getVersion() reports, so a release can't claim another one.
+# The tag names the ffmpeg-kit version that getVersion() reports (e.g. 9.1.0 for 9.1-1), so a release can't claim
+# another one. Unlike Android, the script doesn't rewrite FFmpegKitVersion, so upstream merges keep that line as is.
 CONFIGURED_VERSION=$(sed -n 's/^NSString \*const FFmpegKitVersion = @"\([^"]*\)";$/\1/p' "${CONFIG_FILE}")
-if [[ "${CONFIGURED_VERSION}" != "${KIT_VERSION}" ]]; then
+if [[ "${CONFIGURED_VERSION}" != "${KIT_VERSION}" && "${CONFIGURED_VERSION}" != "${KIT_VERSION}".* ]]; then
   echo "${TAG} doesn't match FFmpegKitVersion \"${CONFIGURED_VERSION}\" in ${CONFIG_FILE}." >&2
   exit 1
 fi
