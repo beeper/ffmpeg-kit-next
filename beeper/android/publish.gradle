@@ -1,0 +1,35 @@
+// Gradle init script that publishes the AAR as com.beeper:ffmpeg-kit-next to this repository's
+// GitHub Packages registry, without changes to the upstream build files:
+//
+//   VERSION=9.1-1 ./gradlew -I ../beeper/android/publish.gradle publishReleasePublicationToGitHubPackagesRepository
+//
+// publishReleasePublicationToMavenLocal publishes to ~/.m2 instead, to try a build in the app.
+
+allprojects {
+    pluginManager.withPlugin('com.android.library') {
+        apply plugin: 'maven-publish'
+
+        afterEvaluate {
+            publishing {
+                publications {
+                    release(MavenPublication) {
+                        from components.release
+                        groupId = 'com.beeper'
+                        artifactId = 'ffmpeg-kit-next'
+                        version = System.getenv('VERSION') ?: { throw new GradleException('Set VERSION, e.g. VERSION=9.1-1') }()
+                    }
+                }
+                repositories {
+                    maven {
+                        name = 'GitHubPackages'
+                        url = uri('https://maven.pkg.github.com/beeper/ffmpeg-kit-next')
+                        credentials {
+                            username = System.getenv('GITHUB_USERNAME')
+                            password = System.getenv('GITHUB_TOKEN')
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
