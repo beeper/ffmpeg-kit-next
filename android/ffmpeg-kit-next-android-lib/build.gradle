@@ -31,6 +31,13 @@ android {
         aidl true
     }
 
+    // Beeper: apps strip the libraries when they package them, and can keep the symbols for crash reports
+    packaging {
+        jniLibs {
+            keepDebugSymbols += ["**/libav*.so", "**/libsw*.so", "**/libffmpegkit*.so"]
+        }
+    }
+
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_11
         targetCompatibility JavaVersion.VERSION_11
