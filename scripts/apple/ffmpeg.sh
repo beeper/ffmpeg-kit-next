@@ -640,8 +640,11 @@ fi
 ${SED_INLINE} 's/static atomic_int av_log_level/__thread atomic_int av_log_level/g' "${BASEDIR}"/src/${LIB_NAME}/libavutil/log.c 1>>"${BASEDIR}"/build.log 2>&1 || return 1
 verify_ffmpeg_transformation "${BASEDIR}"/src/${LIB_NAME}/libavutil/log.c "__thread atomic_int av_log_level" "thread-local av_log_level" "static atomic_int av_log_level" || return 1
 
-# 5. Beeper: build only the components the Beeper iOS app uses
-source "${BASEDIR}"/scripts/apple/beeper-components.sh || return 1
+# 5. Beeper: build only the components the Beeper iOS app uses (iOS only; ffmpeg.sh is shared by all Apple platforms)
+BEEPER_CONFIGURE_FLAGS=""
+if [[ ${FFMPEG_KIT_BUILD_TYPE} == "ios" ]]; then
+  source "${BASEDIR}"/scripts/apple/beeper-components.sh || return 1
+fi
 
 ###################################################################
 
