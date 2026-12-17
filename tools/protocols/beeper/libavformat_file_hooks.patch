@@ -1,0 +1,43 @@
+--- a/libavformat/file.c
++++ b/libavformat/file.c
+@@ -25,6 +25,7 @@
+ 
+ #include "libavutil/avstring.h"
+ #include "libavutil/error.h"
++#include "libavutil/file.h"
+ #include "libavutil/file_open.h"
+ #include "libavutil/internal.h"
+ #include "libavutil/mem.h"
+@@ -176,8 +177,12 @@ static int file_check(URLContext *h, int mask)
+ {
+     int ret = 0;
+     const char *filename = h->filename;
++    file_check_function custom_file_check = av_get_file_check();
+     av_strstart(filename, "file:", &filename);
+ 
++    if (custom_file_check != NULL)
++        return custom_file_check(filename, mask);
++
+     {
+ #if HAVE_ACCESS && defined(R_OK)
+     if (access(filename, F_OK) < 0)
+@@ -306,6 +311,7 @@ static int file_open(URLContext *h, const char *filename, int flags)
+     int access;
+     int fd;
+     struct stat st;
++    file_open_function custom_file_open = av_get_file_open();
+ 
+     av_strstart(filename, "file:", &filename);
+ 
+@@ -323,7 +329,10 @@ static int file_open(URLContext *h, const char *filename, int flags)
+ #ifdef O_BINARY
+     access |= O_BINARY;
+ #endif
+-    fd = avpriv_open(filename, access, 0666);
++    if (custom_file_open != NULL)
++        fd = custom_file_open(filename, access);
++    else
++        fd = avpriv_open(filename, access, 0666);
+     if (fd == -1)
+         return AVERROR(errno);
+     c->fd = fd;
