@@ -74,7 +74,7 @@ on:
 jobs:
   build-on-macos-26-arm64:
     name: macos arm64 on macos-26
-    runs-on: macos-26
+    runs-on: blacksmith-6vcpu-macos-26
     defaults:
       run:
         shell: bash
