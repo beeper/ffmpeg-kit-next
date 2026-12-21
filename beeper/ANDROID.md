@@ -125,14 +125,7 @@ reflection. The native library calls the callbacks by these names too; `consumer
 
 ## Merging upstream
 
-Merge, don't rebase, so the next merge only brings new upstream commits:
-
-```sh
-git remote add upstream https://github.com/arthenica/ffmpeg-kit-next   # once
-git fetch upstream
-git checkout -b merge-upstream origin/beeper/main
-git merge upstream/development
-```
+Follow "Merging upstream" in `BEEPER.md`: merge, don't rebase or squash, and land the merge by fast-forwarding `main`.
 
 The `beeper android` workflow catches upstream changes that would otherwise undo these changes without an error.
 `beeper/android/check.sh` runs locally too:
