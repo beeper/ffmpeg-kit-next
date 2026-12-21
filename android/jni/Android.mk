@@ -2,6 +2,7 @@ MY_LOCAL_PATH := $(call my-dir)
 $(call import-add-path, $(MY_LOCAL_PATH))
 
 include $(MY_LOCAL_PATH)/build.mk
+include $(MY_LOCAL_PATH)/beeper.mk # Beeper
 
 MY_ARMV7 := false
 MY_ARMV7_NEON := false

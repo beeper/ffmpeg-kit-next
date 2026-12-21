@@ -1,0 +1,184 @@
+name: beeper android
+
+on:
+  push:
+    tags:
+      - 'android-*'
+  pull_request:
+    branches:
+      - beeper/main
+    paths:
+      - '.github/workflows/beeper-android.yml'
+      - 'android/**'
+      - 'beeper/android/**'
+      - 'scripts/**'
+      - 'tools/**'
+      - 'android.sh'
+      - 'build-android.sh'
+  workflow_dispatch:
+
+concurrency:
+  group: beeper-android-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build${{ startsWith(github.ref, 'refs/tags/') && ' and publish' || '' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    permissions:
+      contents: write
+      packages: write
+    env:
+      NDK_VERSION: '28.1.13356709'
+      CMAKE_VERSION: '3.22.1'
+      AAR: android/ffmpeg-kit-next-android-lib/build/outputs/aar/ffmpeg-kit-next-release.aar
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: read the version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version=${GITHUB_REF_NAME#android-}
+            [[ $version =~ ^[0-9]+\.[0-9]+-[0-9]+$ ]] || { echo "::error::Tag $GITHUB_REF_NAME isn't android-<major.minor>-<n>"; exit 1; }
+          else
+            version=0.0-dev
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      # Published versions are immutable, so a release for one would carry an AAR that differs from the package.
+      - name: check the version isn't published yet
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          status=$(curl -s -o /dev/null -w '%{http_code}' -u "$GITHUB_ACTOR:$GITHUB_TOKEN" \
+            "https://maven.pkg.github.com/$GITHUB_REPOSITORY/com/beeper/ffmpeg-kit-next/$VERSION/ffmpeg-kit-next-$VERSION.pom")
+          case "$status" in
+            404) ;;
+            2??|3??) echo "::error::com.beeper:ffmpeg-kit-next:$VERSION is already published"; exit 1 ;;
+            *) echo "::error::Checking the package registry returned HTTP $status"; exit 1 ;;
+          esac
+
+      # Upstream changes that would silently undo the library pins or bypass the workers
+      - name: check the sources
+        run: beeper/android/check.sh sources
+
+      - name: set up jdk 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends autoconf automake libtool pkg-config gperf texinfo nasm yasm meson ninja-build autopoint groff
+
+      # android.sh uses the first cmake it finds under the SDK, so keep only the pinned one.
+      - name: install the android ndk and cmake
+        run: |
+          sdkmanager=$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager
+          yes | "$sdkmanager" --install "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION" > /dev/null
+          for dir in "$ANDROID_SDK_ROOT"/cmake/*; do
+            [ "$(basename "$dir")" = "$CMAKE_VERSION" ] || rm -rf "$dir"
+          done
+          echo "ANDROID_NDK_ROOT=$ANDROID_SDK_ROOT/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      # Publishing is a separate step, so the token never reaches the build or build.log.
+      - name: build
+        run: ./build-android.sh
+
+      - name: upload build logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-logs
+          path: |
+            build.log
+            src/ffmpeg/ffbuild/config.log
+          if-no-files-found: ignore
+
+      - name: check the component allowlist
+        run: beeper/android/check.sh build
+
+      - name: check 16 KB page alignment
+        run: |
+          readelf=$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf
+          dir=$(mktemp -d)
+          unzip -q "$AAR" 'jni/*' -d "$dir"
+          status=0
+          shopt -s failglob
+          for so in "$dir"/jni/arm64-v8a/*.so "$dir"/jni/x86_64/*.so; do
+            for align in $("$readelf" -lW "$so" | awk '$1 == "LOAD" { print $NF }'); do
+              if [ $((align)) -lt $((0x4000)) ]; then
+                echo "::error::${so#"$dir"/jni/} has a LOAD segment aligned to $align"
+                status=1
+              fi
+            done
+          done
+          exit $status
+
+      # Apps strip the libraries when packaging them. Crash backtraces are symbolized with the
+      # unstripped libraries, matched by build ID.
+      - name: check the debug info
+        run: |
+          readelf=$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf
+          dir=$(mktemp -d)
+          unzip -q "$AAR" 'jni/*' -d "$dir"
+          status=0
+          shopt -s failglob
+          for so in "$dir"/jni/*/libav*.so "$dir"/jni/*/libsw*.so "$dir"/jni/*/libffmpegkit*.so; do
+            if ! "$readelf" -n "$so" | grep -q 'Build ID'; then
+              echo "::error::${so#"$dir"/jni/} has no build ID"
+              status=1
+            fi
+            if ! "$readelf" -SW "$so" | grep -q '\.debug_line '; then
+              echo "::error::${so#"$dir"/jni/} has no line tables"
+              status=1
+            fi
+          done
+          exit $status
+
+      - name: show the ffmpeg version
+        run: |
+          dir=$(mktemp -d)
+          unzip -q "$AAR" 'jni/arm64-v8a/libavutil.so' -d "$dir"
+          strings "$dir"/jni/arm64-v8a/libavutil.so | grep -xE 'n[0-9]+\.[0-9]+(\.[0-9]+)?' | sort -u
+
+      - name: upload the aar
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ffmpeg-kit-next-${{ env.VERSION }}
+          path: ${{ env.AAR }}
+          if-no-files-found: error
+
+      # The release goes first and tolerates an existing one, so a failed publish can be fixed by re-running the job.
+      # Replacing an earlier run's AAR is safe: the version check above guarantees that build was never published.
+      - name: create the github release
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp "$AAR" "ffmpeg-kit-next-$VERSION.aar"
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "ffmpeg-kit-next-$VERSION.aar" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "ffmpeg-kit-next-$VERSION.aar" \
+              --title "Android $VERSION" \
+              --notes "Published as \`com.beeper:ffmpeg-kit-next:$VERSION\` to this repository's GitHub Packages registry." \
+              --verify-tag
+          fi
+
+      - name: publish to github packages
+        if: ${{ github.ref_type == 'tag' }}
+        working-directory: android
+        env:
+          GITHUB_USERNAME: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./gradlew -I ../beeper/android/publish.gradle publishReleasePublicationToGitHubPackagesRepository
