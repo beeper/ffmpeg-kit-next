@@ -6,7 +6,7 @@ on:
       - 'android-*'
   pull_request:
     branches:
-      - beeper/main
+      - main
     paths:
       - '.github/workflows/beeper-android.yml'
       - 'android/**'
